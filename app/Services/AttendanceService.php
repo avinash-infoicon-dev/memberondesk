@@ -8,6 +8,7 @@ use App\Models\Attendance;
 use App\Models\Member;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 class AttendanceService
@@ -17,25 +18,61 @@ class AttendanceService
         private readonly AuditService $audit,
     ) {}
 
+    /**
+     * Resolve a scanned/entered code to a member and check them in.
+     *
+     * Accepts the secret QR token (`member_qr_codes.token`) and, as a
+     * fallback, the visible member_code (e.g. "M260043") printed on member
+     * cards / shown in the app. Android clients scan the member_code, so
+     * rejecting it as an "invalid QR code" broke attendance. member_code is
+     * unique per business and the lookup stays tenant-scoped (plus an
+     * explicit scanner-business check below); an authenticated owner can
+     * already check a member in by member_id, so this adds no new privilege.
+     */
     public function scan(string $token, ?User $scanner = null): Attendance
     {
-        $qr = $this->qrCodes->findActiveByToken($token);
+        return $this->scanCode($token, $scanner, 'token');
+    }
 
-        if (! $qr) {
-            throw ValidationException::withMessages([
-                'token' => 'Invalid or inactive QR code.',
-            ]);
+    public function scanByMemberCode(string $memberCode, ?User $scanner = null): Attendance
+    {
+        return $this->scanCode($memberCode, $scanner, 'member_code');
+    }
+
+    private function scanCode(string $code, ?User $scanner, string $errorField): Attendance
+    {
+        $code = trim($code);
+
+        $member = $this->qrCodes->findActiveByToken($code)?->member()->first();
+
+        // QR tokens are stored lower-cased; tolerate upper-case scans.
+        if (! $member && Str::lower($code) !== $code) {
+            $member = $this->qrCodes->findActiveByToken(Str::lower($code))?->member()->first();
         }
 
-        $member = $qr->member()->first();
+        $member ??= $this->findByMemberCode($code);
+
+        // member_code is only unique within a business: never let a scanner
+        // record attendance for a member of another business, even when the
+        // tenant scope is bypassed (e.g. super-admin context).
+        if ($member && $scanner?->business_id
+            && (int) $member->business_id !== (int) $scanner->business_id) {
+            $member = null;
+        }
 
         if (! $member) {
             throw ValidationException::withMessages([
-                'token' => 'Member not found for this QR code.',
+                $errorField => 'Invalid or inactive QR code.',
             ]);
         }
 
         return $this->checkIn($member, AttendanceSource::Qr, $scanner);
+    }
+
+    private function findByMemberCode(string $code): ?Member
+    {
+        return Member::query()->where('member_code', $code)->first()
+            ?? Member::query()->where('member_code', Str::upper($code))->first();
     }
 
     public function checkIn(

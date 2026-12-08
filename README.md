@@ -50,7 +50,7 @@ Base URL: `/api/v1`
 - `GET /members` `POST /members`
 - `GET /plans`
 - `GET /subscriptions` `POST /subscriptions`
-- `GET /attendance` `POST /attendance` (token or member_id)
+- `GET /attendance` `POST /attendance` (qr `token` or `member_code`, or `member_id`)
 - `GET /payments` `POST /payments`
 - `GET /payment-requests` `POST /payment-requests`
 - `POST /webhooks/razorpay` (signature required, never trust the client)

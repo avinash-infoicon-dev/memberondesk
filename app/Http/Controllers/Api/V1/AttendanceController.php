@@ -33,17 +33,22 @@ class AttendanceController extends Controller
         $this->authorize('create', Attendance::class);
 
         $data = $request->validate([
-            'token' => ['required_without:member_id', 'string'],
-            'member_id' => ['required_without:token', 'integer', 'exists:members,id'],
+            'token' => ['required_without_all:member_id,member_code', 'string'],
+            'member_code' => ['required_without_all:token,member_id', 'string'],
+            'member_id' => ['required_without_all:token,member_code', 'integer', 'exists:members,id'],
         ]);
 
-        // QR tokens live on member_qr_codes, not members.token.
+        // `token` is the QR token (member_qr_codes.token); clients may also
+        // send the visible member_code (e.g. "M260043") as `token` or as the
+        // explicit `member_code` field — scan() accepts both.
         $attendance = isset($data['token'])
             ? $this->attendance->scan($data['token'], $request->user())
-            : $this->attendance->checkIn(
-                Member::query()->findOrFail($data['member_id']),
-                scanner: $request->user()
-            );
+            : (isset($data['member_code'])
+                ? $this->attendance->scanByMemberCode($data['member_code'], $request->user())
+                : $this->attendance->checkIn(
+                    Member::query()->findOrFail($data['member_id']),
+                    scanner: $request->user()
+                ));
 
         $attendance->load(['member.activeSubscription', 'subscription']);
 

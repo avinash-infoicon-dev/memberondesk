@@ -70,6 +70,63 @@ class MembershipFlowTest extends TestCase
         app(AttendanceService::class)->scan($qr->token, $owner);
     }
 
+    public function test_qr_scan_accepts_member_code_instead_of_qr_token(): void
+    {
+        [$owner, $member, $plan] = $this->desk();
+        app(TenantContext::class)->set($owner->business_id);
+
+        $subscription = app(SubscriptionService::class)->assign($member, $plan, ['activate' => true]);
+
+        // Android clients present the visible member_code (e.g. M260043),
+        // not the secret QR token — this used to 422 "Invalid or inactive QR code."
+        $attendance = app(AttendanceService::class)->scan($member->member_code, $owner);
+
+        $this->assertSame($member->id, $attendance->member_id);
+        $this->assertSame($subscription->id, $attendance->subscription_id);
+        $this->assertSame(AttendanceSource::Qr, $attendance->source);
+    }
+
+    public function test_qr_scan_accepts_lowercase_member_code(): void
+    {
+        [$owner, $member] = $this->desk();
+        app(TenantContext::class)->set($owner->business_id);
+
+        $attendance = app(AttendanceService::class)->scan(strtolower($member->member_code), $owner);
+
+        $this->assertSame($member->id, $attendance->member_id);
+    }
+
+    public function test_member_code_scan_does_not_cross_tenants(): void
+    {
+        [$owner] = $this->desk();
+        app(TenantContext::class)->set($owner->business_id);
+
+        // Same member_code exists only under another business.
+        app(TenantContext::class)->bypass();
+        $otherOwner = User::factory()->create(['role' => UserRole::BusinessOwner]);
+        $otherBusiness = Business::query()->create([
+            'name' => 'Other Gym',
+            'type' => BusinessType::Gym,
+            'owner_id' => $otherOwner->id,
+            'status' => BusinessStatus::Active,
+            'activated_at' => now(),
+        ]);
+        $otherOwner->update(['business_id' => $otherBusiness->id]);
+        Member::query()->create([
+            'business_id' => $otherBusiness->id,
+            'member_code' => 'M260099',
+            'name' => 'Other Member',
+            'phone' => '9000000000',
+            'status' => 'active',
+            'joined_at' => now(),
+        ]);
+
+        app(TenantContext::class)->set($owner->business_id);
+
+        $this->expectException(\Illuminate\Validation\ValidationException::class);
+        app(AttendanceService::class)->scan('M260099', $owner);
+    }
+
     public function test_invalid_qr_is_rejected(): void
     {
         [$owner] = $this->desk();
